@@ -64,6 +64,18 @@ export function createWorldMap(element, initial, config, onChange, onTiles) {
   map.attributionControl.setPrefix(false);
   const border = L.polygon([],{color:'#0e5752',weight:2,fillColor:'#4b9587',fillOpacity:.15,interactive:false}).addTo(map);
   const tiling = L.layerGroup().addTo(map);
+  const stem = L.polyline([], {color:'#0e5752',weight:2,interactive:false}).addTo(map);
+  const rotation = L.marker([initial.lat,initial.lon], {
+    icon:L.divIcon({className:'area-rotate-handle',html:'<span aria-hidden="true">↻</span>',iconSize:[32,32]}),
+    title:'Повернуть участок',
+    autoPanOnFocus:false,
+  }).addTo(map);
+  const pin = rotation.getElement();
+  pin.setAttribute('role','slider');
+  pin.setAttribute('aria-label','Поворот участка');
+  pin.setAttribute('aria-valuemin','-180');
+  pin.setAttribute('aria-valuemax','180');
+  L.DomEvent.disableClickPropagation(pin);
   let mode = 'pan';
   let draft = { angle:0, ...initial };
   let grid = config;
@@ -81,6 +93,22 @@ export function createWorldMap(element, initial, config, onChange, onTiles) {
     const max = Math.min(MAX, MAX*ratio);
     const w = clamp(width,Math.min(max,Math.max(55,55*ratio)),max);
     return [w,w/ratio];
+  }
+
+  function positionRotation() {
+    const top = border.getLatLngs()[0].slice(2);
+    const edge = L.latLng((top[0].lat+top[1].lat)/2,(top[0].lng+top[1].lng)/2);
+    const middle = map.latLngToContainerPoint([draft.lat,draft.lon]);
+    const edgePixel = map.latLngToContainerPoint(edge);
+    const direction = edgePixel.subtract(middle);
+    const length = Math.hypot(direction.x,direction.y);
+    const [dx,dy] = rotateOffset(0,29,draft.angle);
+    const offset = length ? direction.multiplyBy(29/length) : L.point(dx,-dy);
+    const pinLocation = map.containerPointToLatLng(edgePixel.add(offset));
+    stem.setLatLngs([edge,pinLocation]);
+    rotation.setLatLng(pinLocation);
+    pin.setAttribute('aria-valuenow',String(draft.angle));
+    pin.setAttribute('aria-valuetext',`${draft.angle}°`);
   }
 
   function paint() {
@@ -104,6 +132,7 @@ export function createWorldMap(element, initial, config, onChange, onTiles) {
     if (mode === 'select') for (const corner of corners) {
       L.circleMarker(corner,{radius:5,weight:2,color:'#0e5752',fillColor:'#fff',fillOpacity:1,interactive:false}).addTo(tiling);
     }
+    positionRotation();
     onChange({ ...draft });
   }
 
@@ -135,9 +164,38 @@ export function createWorldMap(element, initial, config, onChange, onTiles) {
     setGrid(grid);
   }
 
+  function bearing(point) {
+    const [mx,my] = metresPerDegree(draft.lat);
+    return Math.atan2((point.lng-draft.lon)*mx,(point.lat-draft.lat)*my)*180/Math.PI;
+  }
+
+  function setAngle(angle, step) {
+    const rounded = Math.round(angle/step)*step;
+    setDraft({angle:L.Util.wrapNum(rounded,[-180,180],true)});
+  }
+
+  pin.addEventListener('keydown',event=>{
+    const directions = {ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1};
+    if (event.key!=='Home' && !directions[event.key]) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step=event.shiftKey?15:1;
+    setAngle(event.key==='Home'?0:draft.angle+directions[event.key]*step,1);
+  });
+
   element.addEventListener('pointerdown',event=>{
-    if(mode!=='select'||event.button!==0||!event.isPrimary||event.target.closest('.leaflet-control'))return;
+    if(gesture||event.button!==0||!event.isPrimary||event.target.closest('.leaflet-control'))return;
     const start=map.mouseEventToLatLng(event);
+    if(pin.contains(event.target)) {
+      event.preventDefault();
+      pin.focus({preventScroll:true});
+      map.dragging.disable();
+      gesture={id:event.pointerId,old:draft,rotationOffset:bearing(start)-draft.angle};
+      pin.classList.add('is-rotating');
+      element.setPointerCapture(event.pointerId);
+      return;
+    }
+    if(mode!=='select')return;
     const corners=border.getLatLngs()[0];
     const screen=map.latLngToContainerPoint(start);
     const handle=corners.findIndex(c=>map.latLngToContainerPoint(c).distanceTo(screen)<14);
@@ -150,6 +208,11 @@ export function createWorldMap(element, initial, config, onChange, onTiles) {
   element.addEventListener('pointermove',event=>{
     if(gesture?.id!==event.pointerId)return;
     const point=map.mouseEventToLatLng(event);
+    if(gesture.rotationOffset!==undefined) {
+      const radius=map.latLngToContainerPoint([draft.lat,draft.lon]).distanceTo(map.latLngToContainerPoint(point));
+      if(radius>=8) setAngle(bearing(point)-gesture.rotationOffset,event.shiftKey?15:1);
+      return;
+    }
     gesture.moved ||= gesture.screen.distanceTo(map.latLngToContainerPoint(point))>4;
     if(!gesture.moved)return;
     if(gesture.move){
@@ -168,13 +231,19 @@ export function createWorldMap(element, initial, config, onChange, onTiles) {
   for(const name of ['pointerup','pointercancel','lostpointercapture']) element.addEventListener(name,event=>{
     if(gesture?.id!==event.pointerId)return;
     if(name==='pointercancel')setDraft(gesture.old);
-    else if(!gesture.moved&&!gesture.move)setDraft({lat:gesture.start.lat,lon:gesture.start.lng});
+    if(gesture.rotationOffset!==undefined) {
+      pin.classList.remove('is-rotating');
+      if(mode==='pan')map.dragging.enable();
+    } else if(name==='pointerup'&&!gesture.moved&&!gesture.move) {
+      setDraft({lat:gesture.start.lat,lon:gesture.start.lng});
+    }
     gesture=null;
   });
   let failed = 0;
   tiles.on('tileload',()=>{failed=0;element.dataset.offline='false';});
   tiles.on('tileerror',()=>{if(++failed>=3) element.dataset.offline='true';});
   setGrid(grid);
+  map.on('zoomend',positionRotation);
   new ResizeObserver(()=>{if(!element.hidden)map.invalidateSize({pan:false});}).observe(element);
   return { setDraft,setGrid,setAspectLocked,setMode,fit,zoom:direction=>map.setZoom(map.getZoom()+direction),resize:()=>map.invalidateSize({pan:false}),centerSelection:()=>{
     const center=map.getCenter();setDraft({lat:center.lat,lon:center.lng});

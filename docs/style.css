@@ -46,6 +46,9 @@ h1 { font-size: clamp(2.2rem, 4.4vw, 4.15rem); line-height: 1.04; font-weight: 7
 #editor[data-stage="model"] .model-wrap { aspect-ratio:auto; height:clamp(390px,64vh,720px); background:radial-gradient(ellipse at 55% 36%,#f1f4ef,#c7d4d2); }
 #world-map { position:absolute; inset:0; z-index:1; background:#dae1d9; }
 #world-map[data-mode="select"] { cursor:crosshair; }
+#world-map .area-rotate-handle { display:grid; place-items:center; border:2px solid var(--accent); border-radius:50%; background:var(--card); color:var(--accent); box-shadow:0 2px 6px #14352b38; cursor:grab; touch-action:none; font:700 20px/1 system-ui,sans-serif; }
+#world-map .area-rotate-handle:hover, #world-map .area-rotate-handle:focus-visible, #world-map .area-rotate-handle.is-rotating { color:#fff; background:var(--accent); }
+#world-map .area-rotate-handle.is-rotating { cursor:grabbing; }
 .map-wrap .north, .map-wrap .map-modes, .map-wrap .map-actions, .map-wrap .map-zoom { z-index:2; }
 .map-wrap .map-actions { bottom:26px; }
 .map-wrap .map-zoom { bottom:26px; }

@@ -63,17 +63,17 @@
               <span class="times" aria-hidden="true">×</span>
               <label>Глубина, км<input id="area-depth" type="number" min="0.01" max="2.2" step="0.001" inputmode="decimal"></label>
             </div>
-            <label class="tile-picker relief-setting"><span id="area-scale-label">Масштаб 1:N</span><input id="area-scale" type="number" min="1" step="1" inputmode="numeric"></label>
-            <p class="layer-note" id="area-scale-note" hidden>Если пропорции отличаются от раскладки, масштаб по ширине и глубине будет разным.</p>
+            <label class="tile-picker relief-setting">Масштаб 1:N<input id="area-scale" type="number" min="1" step="1" inputmode="numeric"></label>
+            <p class="layer-note" id="area-scale-note" hidden>Размеры плиток подстраиваются под контур участка, сохраняя единый масштаб.</p>
             <label class="tile-picker relief-setting">Поворот участка, °<input id="area-angle" type="number" min="-180" max="180" step="1" value="0" aria-describedby="area-angle-note"></label>
             <p class="layer-note" id="area-angle-note">0° — север сверху. Положительный угол поворачивает рамку по часовой стрелке.</p>
           </fieldset>
           <fieldset>
             <legend>Размер плитки, мм</legend>
             <div class="input-pair">
-              <label>Ширина<input id="width" type="number" min="40" max="400" step="1" value="250" inputmode="numeric"></label>
+              <label>Ширина<input id="width" type="number" min="40" max="400" step="any" value="250" inputmode="decimal"></label>
               <span class="times" aria-hidden="true">×</span>
-              <label>Глубина<input id="height" type="number" min="40" max="400" step="1" value="250" inputmode="numeric"></label>
+              <label>Глубина<input id="height" type="number" min="40" max="400" step="any" value="250" inputmode="decimal"></label>
             </div>
           </fieldset>
           <details class="bed" id="bed-settings">
@@ -85,6 +85,7 @@
             </div>
           </details>
           <p class="bed-warning" id="bed-warning" hidden></p>
+          <p class="bed-warning" id="tile-fit-warning" role="status" hidden>Измените число плиток или пропорции участка, чтобы обе стороны плитки укладывались в диапазон 40–400 мм.</p>
           <button class="download" id="open-model" type="button" disabled>Настроить 3D-модель</button>
           <progress class="build-progress" id="area-progress" max="100" hidden></progress>
           <p class="status" id="load-model-status" role="status" aria-live="polite"></p>

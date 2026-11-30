@@ -42,6 +42,8 @@ let zoneBase;
 let atlasImage = './assets/map.webp';
 let layoutDrag;
 let editedDimension;
+let areaPrintScale;
+let tilesFitArea = true;
 const touches = new Map();
 const maxMapZoom = 8;
 let previewTimer;
@@ -86,11 +88,43 @@ function refreshTileChoices() {
 
 function refreshBed() {
   const [w, h] = bedInputs.map(input => input.valueAsNumber);
-  const fits = config.width <= w && config.height <= h;
-  const fitsRotated = config.height <= w && config.width <= h;
+  const fits = config.width <= w + 1e-8 && config.height <= h + 1e-8;
+  const fitsRotated = config.height <= w + 1e-8 && config.width <= h + 1e-8;
   const warning = $('bed-warning');
   warning.hidden = fits || !Number.isFinite(w) || !Number.isFinite(h);
   warning.textContent = fitsRotated ? 'Плитка помещается при повороте на 90°.' : 'Плитка больше указанной рабочей зоны.';
+}
+
+function refreshAreaAvailability() {
+  $('tile-fit-warning').hidden=tilesFitArea;
+  $('open-model').disabled=$('stage-model').disabled=!atlas||loadingModel||!tilesFitArea;
+}
+
+function fitTilesToArea() {
+  const [cols,rows]=layoutSize({...config,width:1,height:1});
+  const w=draft.w/cols,h=draft.h/rows;
+  const min=Math.max(40/w,40/h),max=Math.min(400/w,400/h);
+  tilesFitArea=min <= max + 1e-12;
+  refreshAreaAvailability();
+  if(!tilesFitArea)return false;
+  areaPrintScale=clamp(areaPrintScale,min,max);
+  config={...config,width:clamp(w*areaPrintScale,40,400),height:clamp(h*areaPrintScale,40,400)};
+  for (const key of ['width','height']) $(key).value=Number(config[key].toFixed(2));
+  return true;
+}
+
+function updateDraft(next) {
+  const previous=draft;
+  draft=next;
+  if(previous && stage==='area' && !loadingModel && !$('area-aspect').checked &&
+      (next.w!==previous.w || next.h!==previous.h)) {
+    const newAspect=next.w/next.h, oldAspect=previous.w/previous.h;
+    if(Math.abs(newAspect/oldAspect-1)<1e-9) {
+      if(tilesFitArea) areaPrintScale=layoutSize(config)[0]/next.w;
+    } else if(fitTilesToArea()) refreshBed();
+  }
+  $('draft-coordinates').textContent=`${next.lat.toFixed(5)}, ${next.lon.toFixed(5)}`;
+  refreshMeasurements();
 }
 
 function refreshMeasurements() {
@@ -99,15 +133,14 @@ function refreshMeasurements() {
   if (current) {
     const km = [current.w / 1000, current.h / 1000].map(n => numbers.format(n));
     $('area-measure').textContent = `${km[0]} × ${km[1]} км`;
-    const scale=Math.round(current.w*1000/w), depthScale=Math.round(current.h*1000/h);
-    $('scale-measure').textContent = scale===depthScale ? `1:${numbers.format(scale)}`
-      : `1:${numbers.format(scale)} × 1:${numbers.format(depthScale)}`;
+    const scale=Math.round(current.w*1000/w);
+    $('scale-measure').textContent = tilesFitArea?`1:${numbers.format(scale)}`:'—';
     if(stage==='area'&&draft) {
       const fields={'area-width':(current.w/1000).toFixed(3),'area-depth':(current.h/1000).toFixed(3),'area-scale':scale,'area-angle':current.angle};
       for(const [id,value] of Object.entries(fields)) if(editedDimension!==id) $(id).value=value;
     }
   }
-  $('model-measure').textContent = `${numbers.format(w)} × ${numbers.format(h)} мм`;
+  $('model-measure').textContent = tilesFitArea?`${numbers.format(w)} × ${numbers.format(h)} мм`:'—';
 }
 
 function drawLayoutMap() {
@@ -286,11 +319,27 @@ function display({ preview = true } = {}) {
   if (preview) queuePreview();
 }
 
-function acceptConfig() {
-  if (configInputs.some(input => !input.validity.valid || !Number.isFinite(input.valueAsNumber))) return;
-  const [cols, rows, width, height] = configInputs.map(input => input.valueAsNumber);
+function acceptConfig(key) {
+  if(loadingModel)return;
+  const automatic=draft&&stage==='area'&&!$('area-aspect').checked;
   const oldRatio = ratio();
-  config = { cols, rows, width, height, shape:$('tile-shape').value };
+  if(key==='shape') {
+    config={...config,shape:$('tile-shape').value};
+    if(config.shape==='hex'&&!automatic) {
+      config.height=Math.max(40,Math.round(config.width*Math.sqrt(3)/2));
+      $('height').value=config.height;
+    }
+  } else {
+    const input=$(key);
+    if(!input.validity.valid||!Number.isFinite(input.valueAsNumber))return;
+    config={...config,[key]:input.valueAsNumber};
+  }
+  if(automatic) {
+    const [w,h]=layoutSize(config);
+    if(key==='width')areaPrintScale=w/draft.w;
+    if(key==='height')areaPrintScale=h/draft.h;
+    fitTilesToArea();
+  }
   if (world) world.setGrid(config);
   if (stage === 'model' && zone && Math.abs(oldRatio - ratio()) > 1e-8) zone = fitZone(zone, ratio(), atlas.span);
   refreshTileChoices();
@@ -500,11 +549,12 @@ download.addEventListener('click', async () => {
 });
 
 for (const input of configInputs) {
-  input.addEventListener('input', acceptConfig);
+  const count=input.id==='cols'||input.id==='rows';
+  if(count)input.addEventListener('input',()=>acceptConfig(input.id));
   input.addEventListener('change', () => {
     const raw = input.valueAsNumber;
-    input.value = Number.isFinite(raw) ? clamp(Math.round(raw), Number(input.min), Number(input.max)) : config[input.id];
-    acceptConfig();
+    input.value = Number.isFinite(raw) ? clamp(count?Math.round(raw):raw, Number(input.min), Number(input.max)) : config[input.id];
+    acceptConfig(input.id);
   });
 }
 for (const input of bedInputs) input.addEventListener('input', refreshBed);
@@ -512,8 +562,7 @@ for (const input of document.querySelectorAll('input[name="format"]')) input.add
 target.addEventListener('change',()=>{refreshExport();updateViewerDisplay();});
 for(const id of ['preview-color','preview-shadows','preview-gap']) $(id).addEventListener('input',updateViewerDisplay);
 $('tile-shape').addEventListener('change',()=>{
-  if($('tile-shape').value==='hex') $('height').value=String(Math.max(40,Math.round(Number($('width').value)*Math.sqrt(3)/2)));
-  acceptConfig();
+  acceptConfig('shape');
 });
 function commitDimensions() {
   if(!world||!draft||!editedDimension)return;
@@ -531,15 +580,23 @@ function commitDimensions() {
   else {
     const width=value*layoutSize(config)[0]/1000;
     const height=locked?width/ratio():width*draft.h/draft.w;
-    const factor=Math.min(1,2200/width,2200/height);
+    const factor=locked?1:clamp(1,Math.max(10/width,10/height),Math.min(2200/width,2200/height));
     world.setDraft({w:width*factor,h:height*factor},true);
   }
 }
 $('area-aspect').addEventListener('change',event=>{
   const locked=event.currentTarget.checked;
+  if(locked) {
+    tilesFitArea=true;
+    refreshAreaAvailability();
+    world?.setGrid(config);
+  } else if(draft) {
+    areaPrintScale=layoutSize(config)[0]/draft.w;
+    fitTilesToArea();
+  }
   world?.setAspectLocked(locked);
-  $('area-scale-label').textContent=locked?'Масштаб 1:N':'Масштаб по ширине 1:N';
   $('area-scale-note').hidden=locked;
+  refreshBed();
 });
 for(const id of ['area-width','area-depth','area-scale','area-angle']) {
   $(id).addEventListener('input',()=>{editedDimension=id;});
@@ -588,8 +645,8 @@ for (const [id, mode] of [['map-pan','pan'], ['map-select','select']]) {
     $('map-select').setAttribute('aria-pressed', String(mode === 'select'));
     world?.setMode(mode);
     $('map-help').textContent = mode === 'pan'
-      ? 'Перемещайтесь по карте. В режиме «Участок» нарисуйте рамку размером до 2,2 × 2,2 км.'
-      : 'Перетащите рамку, потяните её за угол или выделите новый участок.';
+      ? 'Перемещайтесь по карте. Потяните за круглую ручку, чтобы повернуть рамку.'
+      : 'Перетащите рамку или её угол. Круглая ручка поворачивает участок, Shift задаёт шаг 15°.';
   });
 }
 $('map-zoom-in').addEventListener('click', () => world ? world.zoom(1) : zoomMap(1.5));
@@ -679,9 +736,12 @@ async function loadArea(params,bar,status) {
 async function openModel(refresh = false, requested) {
   if (!atlas || loadingModel) return;
   commitDimensions();
+  if (!tilesFitArea) return;
   loadingModel = true;
+  refreshAreaAvailability();
   refreshExport();
-  for(const id of ['open-model','stage-model','refresh-osm']) $(id).disabled=true;
+  const settings=['cols','rows','width','height','tile-shape','area-width','area-depth','area-scale','area-angle','area-aspect'];
+  for (const id of [...settings,'refresh-osm']) $(id).disabled=true;
   const inModel=stage==='model';
   const progress = inModel ? $('model-source-status') : $('load-model-status');
   const bar=inModel?$('refresh-progress'):$('area-progress');
@@ -726,10 +786,11 @@ async function openModel(refresh = false, requested) {
   }
   finally {
     loadingModel=false;
+    refreshAreaAvailability();
     refreshExport();
     bar.hidden=true;
     $('layout-angle').disabled=false;
-    for(const id of ['open-model','stage-model','refresh-osm']) $(id).disabled=false;
+    for (const id of [...settings,'refresh-osm']) $(id).disabled=false;
   }
 }
 
@@ -783,22 +844,18 @@ async function start() {
     zone = fitZone(atlas.defaultZone, ratio(), atlas.span);
     resetMapView();
     place = {...centerOf(atlas),name:'Ульяновск'};
-    world=createWorldMap($('world-map'),{...place,w:zone.w,h:zone.h},config,value=>{
-      draft=value;
-      $('draft-coordinates').textContent=`${value.lat.toFixed(5)}, ${value.lon.toFixed(5)}`;
-      refreshMeasurements();
-    },text=>{$('tile-progress').textContent=text;$('tile-progress').hidden=!text;});
+    world=createWorldMap($('world-map'),{...place,w:zone.w,h:zone.h},config,updateDraft,
+      text=>{$('tile-progress').textContent=text;$('tile-progress').hidden=!text;});
     if(world){
       $('real-dimensions').hidden=false;
       $('map-roads').hidden=true;
       $('select-map-center').hidden=false;
       $('map-fit').textContent='К рамке';
       for(const id of ['map-fit','map-zoom-in','map-zoom-out']) $(id).disabled=false;
-      $('map-help').textContent='Перемещайтесь по карте. В режиме «Участок» нарисуйте рамку размером до 2,2 × 2,2 км.';
+      $('map-help').textContent='Нарисуйте рамку в режиме «Участок». Потяните за круглую ручку, чтобы её повернуть.';
     }
     $('city-panel').hidden=false;
-    $('open-model').disabled=false;
-    $('stage-model').disabled=false;
+    refreshAreaAvailability();
     refreshTileChoices();
     refreshBed();
     display();

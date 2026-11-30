@@ -241,7 +241,8 @@ def validated_request(request, span=2250):
         raise ValueError('Неизвестный формат.')
     for key, low, high in [('cols',1,6), ('rows',1,6), ('width',40,400), ('height',40,400)]:
         value = config[key]
-        if type(value) is not int or not low <= value <= high:
+        allowed = (int,) if key in ('cols','rows') else (int,float)
+        if type(value) not in allowed or not low <= value <= high:
             raise ValueError('Некорректные параметры плиток.')
     if config.get('shape','square') not in ('square','hex'):
         raise ValueError('Неизвестная форма плитки.')
