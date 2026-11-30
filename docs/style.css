@@ -78,6 +78,8 @@ h1 { font-size: clamp(2.2rem, 4.4vw, 4.15rem); line-height: 1.04; font-weight: 7
 .preview-gap output { min-width:37px; }
 @media(max-width:880px) { #editor[data-stage="model"] .settings { grid-template-columns:1fr; } #editor[data-stage="model"] .export-body { border-left:0; border-top:1px solid var(--rule); } }
 .relief-setting { margin:10px 0; }
+.aspect-lock { display:flex; align-items:center; gap:6px; margin-top:7px; color:var(--muted); font-size:.875rem; }
+.aspect-lock input { accent-color:var(--accent); }
 .layer-note { font-size:.85rem; line-height:1.35; color:var(--muted); margin:14px 0 9px; }
 .viewer-message { z-index:1; }
 .workspace { display: grid; grid-template-columns: 296px minmax(0, 1fr); align-items: start; gap: 22px; }

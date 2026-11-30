@@ -1,8 +1,6 @@
-import { layoutSize, tileVertices } from './layout.mjs';
+import { areaCorners, layoutSize, rotateOffset, tileVertices } from './layout.mjs';
 
 const MAX = 2200;
-const degreeY = 111200;
-const degreeX = lat => 111320 * Math.max(.1, Math.cos(lat*Math.PI/180));
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
 const searches = new Map();
 let lastSearch = -Infinity;
@@ -40,7 +38,14 @@ export async function findPlaces(value) {
   }
 }
 
-export function createWorldMap(element, initial, aspect, onChange, onTiles) {
+function metresPerDegree(lat) {
+  const phi = lat*Math.PI/180;
+  const correction = 1 - .00669437999*Math.sin(phi)**2;
+  const equatorial = Math.PI/180*6378137;
+  return [equatorial*Math.cos(phi)/Math.sqrt(correction), equatorial*(1-.00669437999)/correction**1.5];
+}
+
+export function createWorldMap(element, initial, config, onChange, onTiles) {
   const L = window.L;
   if (!L) return null;
   element.hidden = false;
@@ -57,48 +62,52 @@ export function createWorldMap(element, initial, aspect, onChange, onTiles) {
   tiles.on('load',()=>onTiles(errors&&errors===settled?'Подложка карты недоступна':'',!errors||errors<settled));
   tiles.addTo(map);
   map.attributionControl.setPrefix(false);
-  const border = L.rectangle([[0,0],[0,0]],{color:'#0e5752',weight:2,fillColor:'#4b9587',fillOpacity:.15,interactive:false}).addTo(map);
+  const border = L.polygon([],{color:'#0e5752',weight:2,fillColor:'#4b9587',fillOpacity:.15,interactive:false}).addTo(map);
   const tiling = L.layerGroup().addTo(map);
   let mode = 'pan';
-  let ratio = aspect;
-  let draft = { ...initial };
-  let grid={cols:2,rows:2,width:aspect,height:1,shape:'square'};
+  let draft = { angle:0, ...initial };
+  let grid = config;
+  let locked = true;
   let gesture;
 
-  function limit(width) {
-    const max = Math.min(MAX, MAX*ratio);
-    return clamp(width,Math.min(max, Math.max(55,55*ratio)),max);
+  function aspect() {
+    const [w,h] = layoutSize(grid);
+    return w/h;
   }
 
-  function bounds(value = draft) {
-    const dx = value.w/2/degreeX(value.lat);
-    const dy = value.h/2/degreeY;
-    return L.latLngBounds([value.lat-dy,value.lon-dx],[value.lat+dy,value.lon+dx]);
+  function dimensions(width, height) {
+    if (!locked) return [clamp(width,10,MAX),clamp(height,10,MAX)];
+    const ratio = aspect();
+    const max = Math.min(MAX, MAX*ratio);
+    const w = clamp(width,Math.min(max,Math.max(55,55*ratio)),max);
+    return [w,w/ratio];
   }
 
   function paint() {
-    const rectangle = bounds();
-    const west = rectangle.getWest(), east = rectangle.getEast(), south = rectangle.getSouth(), north = rectangle.getNorth();
-    border.setBounds(rectangle);
+    const [metresX,metresY] = metresPerDegree(draft.lat);
+    const place = ([x,y]) => [draft.lat+y/metresY,draft.lon+x/metresX];
+    const [w,h] = layoutSize(grid);
+    const point = (x,y) => place(rotateOffset((x/w-.5)*draft.w,(y/h-.5)*draft.h,draft.angle));
+    const corners = areaCorners(draft).map(place);
+    border.setLatLngs(corners);
     tiling.clearLayers();
     const style = { color:'#0e5752', weight:1, dashArray:'4 5', opacity:.8, interactive:false };
     if(grid.shape==='hex') {
-      const [w,h]=layoutSize(grid);
       for(let i=0;i<grid.cols*grid.rows;i++) {
-        const outline=tileVertices(i,grid).map(([u,v])=>[south+v/h*(north-south),west+u/w*(east-west)]);
+        const outline=tileVertices(i,grid).map(([u,v])=>point(u,v));
         L.polygon(outline,{...style,fill:false}).addTo(tiling);
       }
     } else {
-      for(let c=1;c<grid.cols;c++) { const x = west+(east-west)*c/grid.cols; L.polyline([[south,x],[north,x]],style).addTo(tiling); }
-      for(let r=1;r<grid.rows;r++) { const y = south+(north-south)*r/grid.rows; L.polyline([[y,west],[y,east]],style).addTo(tiling); }
+      for(let c=1;c<grid.cols;c++) { const x = w*c/grid.cols; L.polyline([point(x,0),point(x,h)],style).addTo(tiling); }
+      for(let r=1;r<grid.rows;r++) { const y = h*r/grid.rows; L.polyline([point(0,y),point(w,y)],style).addTo(tiling); }
     }
-    if (mode === 'select') for (const y of [south,north]) for(const x of [west,east]) {
-      L.circleMarker([y,x],{radius:5,weight:2,color:'#0e5752',fillColor:'#fff',fillOpacity:1,interactive:false}).addTo(tiling);
+    if (mode === 'select') for (const corner of corners) {
+      L.circleMarker(corner,{radius:5,weight:2,color:'#0e5752',fillColor:'#fff',fillOpacity:1,interactive:false}).addTo(tiling);
     }
     onChange({ ...draft });
   }
 
-  function fit() { map.fitBounds(bounds(),{padding:[44,58],maxZoom:18}); }
+  function fit() { map.fitBounds(border.getBounds(),{padding:[44,58],maxZoom:18}); }
 
   function setMode(next) {
     mode=next;
@@ -108,28 +117,34 @@ export function createWorldMap(element, initial, aspect, onChange, onTiles) {
     paint();
   }
 
-  function setDraft(lat,lon,width,focus=false) {
-    const w = limit(width);
-    draft = {lat:clamp(lat,-83,83),lon:L.Util.wrapNum(lon,[-180,180],true),w,h:w/ratio};
+  function setDraft(next,focus=false) {
+    const { lat,lon,w,h,angle } = { ...draft, ...next };
+    const [width,height] = dimensions(w,h);
+    draft = {lat:clamp(lat,-83,83),lon:L.Util.wrapNum(lon,[-180,180],true),w:width,h:height,angle};
     paint();
     if(focus) fit();
   }
 
   function setGrid(config) {
     grid=config;
-    const [w,h]=layoutSize(config);
-    ratio=w/h;
-    setDraft(draft.lat,draft.lon,Math.sqrt(draft.w*draft.h*ratio));
+    setDraft(locked ? { w:Math.sqrt(draft.w*draft.h*aspect()) } : {});
+  }
+
+  function setAspectLocked(enabled) {
+    locked = enabled;
+    setGrid(grid);
   }
 
   element.addEventListener('pointerdown',event=>{
     if(mode!=='select'||event.button!==0||!event.isPrimary||event.target.closest('.leaflet-control'))return;
     const start=map.mouseEventToLatLng(event);
-    const rect=bounds();
-    const corners=[rect.getNorthWest(),rect.getNorthEast(),rect.getSouthWest(),rect.getSouthEast()];
+    const corners=border.getLatLngs()[0];
     const screen=map.latLngToContainerPoint(start);
     const handle=corners.findIndex(c=>map.latLngToContainerPoint(c).distanceTo(screen)<14);
-    gesture={id:event.pointerId,start,old:draft,screen,anchor:handle<0?start:corners[3-handle],move:handle<0&&rect.contains(start),moved:false};
+    const [mx,my]=metresPerDegree(draft.lat);
+    const [u,v]=rotateOffset((start.lng-draft.lon)*mx,(start.lat-draft.lat)*my,-draft.angle);
+    const inside=Math.abs(u)<=draft.w/2&&Math.abs(v)<=draft.h/2;
+    gesture={id:event.pointerId,start,old:draft,screen,anchor:handle<0?start:corners[(handle+2)%4],move:handle<0&&inside,moved:false};
     element.setPointerCapture(event.pointerId);
   });
   element.addEventListener('pointermove',event=>{
@@ -138,19 +153,22 @@ export function createWorldMap(element, initial, aspect, onChange, onTiles) {
     gesture.moved ||= gesture.screen.distanceTo(map.latLngToContainerPoint(point))>4;
     if(!gesture.moved)return;
     if(gesture.move){
-      setDraft(gesture.old.lat+point.lat-gesture.start.lat,gesture.old.lon+point.lng-gesture.start.lng,gesture.old.w);
+      setDraft({lat:gesture.old.lat+point.lat-gesture.start.lat,lon:gesture.old.lon+point.lng-gesture.start.lng});
     } else {
       const {anchor}=gesture;
-      const lat=(anchor.lat+point.lat)/2;
-      const mx=(point.lng-anchor.lng)*degreeX(lat), my=(point.lat-anchor.lat)*degreeY;
-      const w=limit((Math.abs(mx)+Math.abs(my)/ratio)/(1+1/(ratio*ratio)));
-      setDraft(anchor.lat+Math.sign(my||1)*w/ratio/2/degreeY,anchor.lng+Math.sign(mx||1)*w/2/degreeX(lat),w);
+      const [mx,my]=metresPerDegree((anchor.lat+point.lat)/2);
+      const [u,v]=rotateOffset((point.lng-anchor.lng)*mx,(point.lat-anchor.lat)*my,-draft.angle);
+      const ratio=aspect();
+      const width=locked?(Math.abs(u)+Math.abs(v)/ratio)/(1+1/(ratio*ratio)):Math.abs(u);
+      const [w,h]=dimensions(width,Math.abs(v));
+      const [dx,dy]=rotateOffset(Math.sign(u||1)*w/2,Math.sign(v||1)*h/2,draft.angle);
+      setDraft({lat:anchor.lat+dy/my,lon:anchor.lng+dx/mx,w,h});
     }
   });
   for(const name of ['pointerup','pointercancel','lostpointercapture']) element.addEventListener(name,event=>{
     if(gesture?.id!==event.pointerId)return;
-    if(name==='pointercancel')setDraft(gesture.old.lat,gesture.old.lon,gesture.old.w);
-    else if(!gesture.moved&&!gesture.move)setDraft(gesture.start.lat,gesture.start.lng,gesture.old.w);
+    if(name==='pointercancel')setDraft(gesture.old);
+    else if(!gesture.moved&&!gesture.move)setDraft({lat:gesture.start.lat,lon:gesture.start.lng});
     gesture=null;
   });
   let failed = 0;
@@ -158,7 +176,7 @@ export function createWorldMap(element, initial, aspect, onChange, onTiles) {
   tiles.on('tileerror',()=>{if(++failed>=3) element.dataset.offline='true';});
   setGrid(grid);
   new ResizeObserver(()=>{if(!element.hidden)map.invalidateSize({pan:false});}).observe(element);
-  return { setDraft,setGrid,setMode,fit,zoom:direction=>map.setZoom(map.getZoom()+direction),resize:()=>map.invalidateSize({pan:false}),centerSelection:()=>{
-    const center=map.getCenter();setDraft(center.lat,center.lng,draft.w);
+  return { setDraft,setGrid,setAspectLocked,setMode,fit,zoom:direction=>map.setZoom(map.getZoom()+direction),resize:()=>map.invalidateSize({pan:false}),centerSelection:()=>{
+    const center=map.getCenter();setDraft({lat:center.lat,lon:center.lng});
   } };
 }

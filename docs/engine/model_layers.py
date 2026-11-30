@@ -140,12 +140,11 @@ def prepare_model_layers(directory, raw, *, online=False, water_tiles=None):
     return output
 
 
-def street_and_tree_sources(path, zone, ratio, options, footprints):
+def street_and_tree_sources(path, region, ratio, options, footprints):
     file = path / 'model-layers-v3.json.gz'
     if not file.exists() or not any(options[k] for k in ('roads','paths','trees','water')):
         return {}, []
     data = json.loads(gzip.decompress(file.read_bytes()))
-    region = box(zone['x'],zone['y'],zone['x']+zone['w'],zone['y']+zone['h'])
     expanded = region.buffer(max(32, .65/ratio))
     street_shapes = {key: [] for key in ('roads','paths')}
     for kind,width,points in data['corridors']:
@@ -160,7 +159,7 @@ def street_and_tree_sources(path, zone, ratio, options, footprints):
     cutouts = union_all(footprints)
     roads = union_all(street_shapes['roads']).intersection(region).difference(cutouts)
     paths = union_all(street_shapes['paths']).intersection(region).difference(union_all([roads, cutouts]))
-    trees = [tree for tree in data['trees'] if zone['x'] <= tree[0] <= zone['x']+zone['w'] and zone['y'] <= tree[1] <= zone['y']+zone['h']] if options['trees'] else []
+    trees = [tree for tree in data['trees'] if region.covers(Point(*tree[:2]))] if options['trees'] else []
     layers = {'roads':roads,'paths':paths}
     if options['water']:
         water = geo.sh.from_wkb(bytes.fromhex(data['water'])).intersection(region)
@@ -226,7 +225,7 @@ def tree_volume(x, y, height, radius, get_height):
     return vertices,np.asarray(faces)
 
 
-def tile_layers(bounds, width, depth, ratio, get_height, streets, trees, options):
+def tile_layers(bounds, width, depth, ratio, get_height, streets, trees, options, feature_scale):
     x, y, _, _ = bounds.bounds
     is_hex = bounds.geom_type == 'Polygon' and len(bounds.exterior.coords)>5
     result = []
@@ -243,13 +242,13 @@ def tile_layers(bounds, width, depth, ratio, get_height, streets, trees, options
                 result.append((kind,*draped))
     for gx, gy, height, diameter, _ in trees:
         u, v = (gx-x)*ratio, (gy-y)*ratio
-        radius = max(.8,diameter*ratio/2)
+        radius = max(.8,diameter*feature_scale/2)
         if not (radius <= u <= width-radius and radius <= v <= depth-radius):
             continue
         if is_hex:
             point = Point(gx,gy)
             if not bounds.covers(point) or point.distance(bounds.boundary)<radius/ratio:
                 continue
-        rise = min(max(1.2, height*ratio), 2*radius)
+        rise = min(max(1.2, height*feature_scale), 2*radius)
         result.append(('trees',*tree_volume(u,v,rise,radius,get_height)))
     return result

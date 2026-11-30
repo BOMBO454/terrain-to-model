@@ -2,7 +2,7 @@ import { clamp, fitZone, loadAtlas } from './mesh.mjs';
 import { createViewer } from './viewer.mjs';
 import { drawRoadLayer, drawRoadNames, loadRoadLayer } from './map-roads.mjs';
 import { createWorldMap, findPlaces } from './world-map.mjs';
-import { layoutSize, tileVertices } from './layout.mjs';
+import { areaExtent, layoutSize, rotateOffset, tileVertices } from './layout.mjs';
 import { createBrowserBackend } from './wasm-client.mjs';
 
 const $ = id => document.getElementById(id);
@@ -67,8 +67,8 @@ function refreshExport() {
   const group = target.value === 'all' && config.cols * config.rows > 1;
   const single = target.value === 'assembly' ? 'Скачать макет · OBJ' : `Скачать плитку · ${extension.toUpperCase()}`;
   download.textContent = busy ? 'Готовим файлы…' : group ? 'Скачать плитки · ZIP' : single;
-  download.disabled = !atlas || busy;
-  target.disabled = !atlas || busy;
+  download.disabled = !atlas || busy || loadingModel;
+  target.disabled = !atlas || busy || loadingModel;
 }
 
 function refreshTileChoices() {
@@ -99,10 +99,11 @@ function refreshMeasurements() {
   if (current) {
     const km = [current.w / 1000, current.h / 1000].map(n => numbers.format(n));
     $('area-measure').textContent = `${km[0]} × ${km[1]} км`;
-    const scale=Math.round(current.w*1000/w);
-    $('scale-measure').textContent = `1:${numbers.format(scale)}`;
+    const scale=Math.round(current.w*1000/w), depthScale=Math.round(current.h*1000/h);
+    $('scale-measure').textContent = scale===depthScale ? `1:${numbers.format(scale)}`
+      : `1:${numbers.format(scale)} × 1:${numbers.format(depthScale)}`;
     if(stage==='area'&&draft) {
-      const fields={'area-width':(current.w/1000).toFixed(3),'area-depth':(current.h/1000).toFixed(3),'area-scale':scale};
+      const fields={'area-width':(current.w/1000).toFixed(3),'area-depth':(current.h/1000).toFixed(3),'area-scale':scale,'area-angle':current.angle};
       for(const [id,value] of Object.entries(fields)) if(editedDimension!==id) $(id).value=value;
     }
   }
@@ -119,11 +120,14 @@ function drawLayoutMap() {
   const ctx=canvas.getContext('2d');
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,size,size);
-  const [layoutWidth]=layoutSize(config);
-  const unit=zone.w/layoutWidth;
+  const [layoutWidth,layoutDepth]=layoutSize(config);
+  const cx=zone.x+zone.w/2, cy=zone.y+zone.h/2;
   const selection=/^\d+$/.test(target.value)?Number(target.value):-1;
   for(let index=0;index<config.cols*config.rows;index++) {
-    const points=tileVertices(index,config).map(([u,v])=>[(zone.x+u*unit)/atlas.span*size,(1-(zone.y+v*unit)/atlas.span)*size]);
+    const points=tileVertices(index,config).map(([u,v])=>{
+      const [x,y]=rotateOffset((u/layoutWidth-.5)*zone.w,(v/layoutDepth-.5)*zone.h,zone.angle);
+      return [(cx+x)/atlas.span*size,(1-(cy+y)/atlas.span)*size];
+    });
     ctx.beginPath();
     points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.closePath();
     ctx.fillStyle=selection===index?'#f2ad488c':'#1a70602c';ctx.fill();
@@ -131,9 +135,15 @@ function drawLayoutMap() {
   }
 }
 
+function placeZone(area,span) {
+  const [w,h]=areaExtent(area);
+  const dx=(w-area.w)/2,dy=(h-area.h)/2;
+  return {...area,x:clamp(area.x,dx,span-area.w-dx),y:clamp(area.y,dy,span-area.h-dy)};
+}
+
 function setLayoutPosition(x,y,rebuild=true) {
   if(!zone)return;
-  zone={...zone,x:clamp(x,0,Math.max(0,atlas.span-zone.w)),y:clamp(y,0,Math.max(0,atlas.span-zone.h))};
+  zone=placeZone({...zone,x,y},atlas.span);
   drawLayoutMap();
   const dx=Math.round(zone.x-zoneBase.x),dy=Math.round(zone.y-zoneBase.y);
   $('layout-offset').textContent=dx||dy?`Сдвиг от рамки: ${dx>=0?'+':''}${dx} м восток · ${dy>=0?'+':''}${dy} м север.`:'Перетащите рамку или сдвиньте её кнопками.';
@@ -476,7 +486,7 @@ function handleExport(result) {
 }
 
 download.addEventListener('click', async () => {
-  if (!atlas || !zone || busy) return;
+  if (!atlas || !zone || busy || loadingModel) return;
   const job = { zone, config, format: format(), target: target.value, options:modelOptions() };
   busy = true;
   status.textContent = 'Подготовка модели…';
@@ -510,11 +520,28 @@ function commitDimensions() {
   const id=editedDimension;
   editedDimension=null;
   const value=$(id).valueAsNumber;
+  if(id==='area-angle') {
+    world.setDraft({angle:Number.isFinite(value)?clamp(Math.round(value),-180,180):draft.angle});
+    return;
+  }
   if(!(value>0)) {refreshMeasurements();return;}
-  const width=id==='area-width'?1000*value:id==='area-depth'?1000*value*ratio():value*layoutSize(config)[0]/1000;
-  world.setDraft(draft.lat,draft.lon,width,true);
+  const locked=$('area-aspect').checked;
+  if (id==='area-depth') world.setDraft(locked?{w:1000*value*ratio()}:{h:1000*value},true);
+  else if (id==='area-width') world.setDraft({w:1000*value},true);
+  else {
+    const width=value*layoutSize(config)[0]/1000;
+    const height=locked?width/ratio():width*draft.h/draft.w;
+    const factor=Math.min(1,2200/width,2200/height);
+    world.setDraft({w:width*factor,h:height*factor},true);
+  }
 }
-for(const id of ['area-width','area-depth','area-scale']) {
+$('area-aspect').addEventListener('change',event=>{
+  const locked=event.currentTarget.checked;
+  world?.setAspectLocked(locked);
+  $('area-scale-label').textContent=locked?'Масштаб 1:N':'Масштаб по ширине 1:N';
+  $('area-scale-note').hidden=locked;
+});
+for(const id of ['area-width','area-depth','area-scale','area-angle']) {
   $(id).addEventListener('input',()=>{editedDimension=id;});
   $(id).addEventListener('change',commitDimensions);
   $(id).addEventListener('blur',commitDimensions);
@@ -542,6 +569,17 @@ for(const button of document.querySelectorAll('[data-shift]')) button.addEventLi
   setLayoutPosition(zone.x+dx,zone.y+dy);
 });
 $('layout-reset').addEventListener('click',()=>setLayoutPosition(zoneBase.x,zoneBase.y));
+function commitLayoutAngle() {
+  if (!zone || loadingModel) return;
+  const input = $('layout-angle');
+  const angle = Number.isFinite(input.valueAsNumber) ? clamp(Math.round(input.valueAsNumber),-180,180) : (zone.angle??0);
+  input.value = angle;
+  if(angle!==(zone.angle??0)) openModel(false,{...locationOf(zone),angle});
+}
+$('layout-angle').addEventListener('change',commitLayoutAngle);
+$('layout-angle').addEventListener('keydown',event=>{
+  if(event.key==='Enter'){event.preventDefault();commitLayoutAngle();}
+});
 new ResizeObserver(drawMap).observe(map);
 for (const [id, mode] of [['map-pan','pan'], ['map-select','select']]) {
   $(id).addEventListener('click', () => {
@@ -565,7 +603,7 @@ $('map-roads').addEventListener('click', () => {
 });
 $('reset-zone').addEventListener('click', () => {
   if (!atlas) return;
-  if (world) { world.setDraft(place.lat,place.lon,1250,true); return; }
+  if (world) { world.setDraft({lat:place.lat,lon:place.lon},true); return; }
   zone = fitZone(atlas.defaultZone, ratio(), atlas.span);
   display();
 });
@@ -593,7 +631,7 @@ function selectPlace(next) {
   $('city-name').textContent = next.name;
   $('city-name').title = next.name;
   $('builtin-city').hidden = next.name === 'Ульяновск';
-  if (world) world.setDraft(next.lat,next.lon,1250,true);
+  if (world) world.setDraft({lat:next.lat,lon:next.lon},true);
 }
 
 function setStage(next) {
@@ -619,12 +657,12 @@ function setStage(next) {
 
 function draftInAtlas(info,selected) {
   const [west,south]=info.southwest,[east,north]=info.northeast;
-  return {x:(selected.lon-west)/(east-west)*info.span-selected.w/2,y:(selected.lat-south)/(north-south)*info.span-selected.h/2,w:selected.w,h:selected.h};
+  return {x:(selected.lon-west)/(east-west)*info.span-selected.w/2,y:(selected.lat-south)/(north-south)*info.span-selected.h/2,w:selected.w,h:selected.h,angle:selected.angle??0};
 }
 
 function locationOf(zone) {
   const [west,south]=atlas.southwest,[east,north]=atlas.northeast;
-  return {lat:south+(north-south)*(zone.y+zone.h/2)/atlas.span,lon:west+(east-west)*(zone.x+zone.w/2)/atlas.span,w:zone.w,h:zone.h};
+  return {lat:south+(north-south)*(zone.y+zone.h/2)/atlas.span,lon:west+(east-west)*(zone.x+zone.w/2)/atlas.span,w:zone.w,h:zone.h,angle:zone.angle??0};
 }
 
 async function loadArea(params,bar,status) {
@@ -638,14 +676,17 @@ async function loadArea(params,bar,status) {
   return result;
 }
 
-async function openModel(refresh = false) {
+async function openModel(refresh = false, requested) {
   if (!atlas || loadingModel) return;
   commitDimensions();
   loadingModel = true;
+  refreshExport();
   for(const id of ['open-model','stage-model','refresh-osm']) $(id).disabled=true;
-  const progress = refresh ? $('model-source-status') : $('load-model-status');
-  const bar=refresh?$('refresh-progress'):$('area-progress');
-  const selected=refresh&&zone?locationOf(zone):world&&draft?{...draft}:null;
+  const inModel=stage==='model';
+  const progress = inModel ? $('model-source-status') : $('load-model-status');
+  const bar=inModel?$('refresh-progress'):$('area-progress');
+  const selected=requested??(inModel&&zone?locationOf(zone):world&&draft?{...draft}:null);
+  $('layout-angle').disabled=true;
   progress.hidden = false;
   bar.hidden=false;bar.value=5;
   progress.textContent = refresh ? 'Обновляем OpenStreetMap…' : 'Загружаем данные выбранного участка…';
@@ -654,10 +695,12 @@ async function openModel(refresh = false) {
     if (selected || refresh) {
       const {lat,lon}=selected||centerOf(atlas);
       const candidate=selected?draftInAtlas(atlas,selected):zone;
-      const safe=Math.min(candidate.x,candidate.y,atlas.span-candidate.x-candidate.w,atlas.span-candidate.y-candidate.h)>=145;
+      const [w,h]=areaExtent(candidate);
+      const west=candidate.x+(candidate.w-w)/2,south=candidate.y+(candidate.h-h)/2;
+      const safe=Math.min(west,south,atlas.span-west-w,atlas.span-south-h)>=(requested?0:145);
       if(refresh||!safe) {
         const name = place?.name || 'Выбранный участок';
-        const span=Math.max(2250,Math.ceil((Math.max(candidate.w,candidate.h)+320)/50)*50);
+        const span=Math.max(2250,Math.ceil((Math.max(w,h)+320)/50)*50);
         const {id,files,warning:areaWarning}=await loadArea({lat,lon,name,refresh,span},bar,progress);
         const read = async name => new Response(files[name], { status: files[name] ? 200 : 404 });
         const [next,roads]=await Promise.all([loadAtlas('',read),loadRoadLayer('',read)]);
@@ -667,25 +710,31 @@ async function openModel(refresh = false) {
         warning=areaWarning;
       }
     }
-    if(selected) zone=fitZone(draftInAtlas(atlas,selected),ratio(),atlas.span);
+    if(selected) zone=placeZone(draftInAtlas(atlas,selected),atlas.span);
     zoneBase={...zone};
+    $('layout-angle').value=zone.angle??0;
     layoutCanvas.style.backgroundImage=`url('${atlasImage}')`;
     $('layout-offset').textContent='Перетащите рамку или сдвиньте её кнопками.';
     setStage('model');
     refreshMeasurements();
     $('model-source-status').textContent=warning || (refresh?'Данные OpenStreetMap обновлены.':'');
     $('model-source-status').hidden=!$('model-source-status').textContent;
-    if (!refresh) progress.textContent='';
-  } catch(error) { progress.textContent=error.message; }
+    if (!inModel) progress.textContent='';
+  } catch(error) {
+    progress.textContent=error.message;
+    $('layout-angle').value=zone.angle??0;
+  }
   finally {
     loadingModel=false;
+    refreshExport();
     bar.hidden=true;
+    $('layout-angle').disabled=false;
     for(const id of ['open-model','stage-model','refresh-osm']) $(id).disabled=false;
   }
 }
 
 $('stage-area').addEventListener('click',()=>{
-  if(world&&stage==='model'){const current=locationOf(zone);world.setDraft(current.lat,current.lon,current.w);}
+  if(world&&stage==='model') world.setDraft(locationOf(zone));
   setStage('area');refreshMeasurements();
 });
 $('stage-model').addEventListener('click',()=>openModel());
@@ -734,7 +783,7 @@ async function start() {
     zone = fitZone(atlas.defaultZone, ratio(), atlas.span);
     resetMapView();
     place = {...centerOf(atlas),name:'Ульяновск'};
-    world=createWorldMap($('world-map'),{...place,w:zone.w,h:zone.h},ratio(),value=>{
+    world=createWorldMap($('world-map'),{...place,w:zone.w,h:zone.h},config,value=>{
       draft=value;
       $('draft-coordinates').textContent=`${value.lat.toFixed(5)}, ${value.lon.toFixed(5)}`;
       refreshMeasurements();

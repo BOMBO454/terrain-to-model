@@ -10,7 +10,6 @@ from model_layers import MATERIALS, street_and_tree_sources, terrain_height, til
 from tile_layout import hex_corners, hex_terrain, layout_size, tile_offset
 
 
-STEP_M = 1.5
 BASE_MM = 3.5
 ATTRIBUTION = ('© OpenStreetMap contributors. https://www.openstreetmap.org/copyright\n'
                'Слой водоёмов OpenFreeMap / OpenMapTiles. https://openfreemap.org/ https://openmaptiles.org/\n'
@@ -62,7 +61,7 @@ def has_printable_faces(body):
     return np.all(np.any(cross!=0,axis=1))
 
 
-def build_tile(source, quads, index, config, zone, altitude, options, streets, trees, step=STEP_M, preview=False):
+def build_tile(sample, quads, index, config, zone, altitude, options, streets, trees, scale, preview=False):
     cols, rows, width, depth = (config[key] for key in ('cols', 'rows', 'width', 'height'))
     ratio = layout_size(config)[0] / zone['w']
     dx,dy = tile_offset(index,config)
@@ -72,10 +71,15 @@ def build_tile(source, quads, index, config, zone, altitude, options, streets, t
     end_y = y + depth/ratio
     max_segments = max(28, int((76 if preview else 205) / max(1, math.sqrt(rows * cols / 4))))
     nx = min(max_segments, max(8, math.ceil(width/ratio/2.5)))
-    ny = min(max_segments, max(8, math.ceil(depth/ratio/2.5)))
-    vertical = ratio * options['relief']
+    ny = min(max_segments, max(8, math.ceil(depth/scale[1]/2.5)))
+    feature_scale = math.sqrt(scale[0]*scale[1])
+    vertical = feature_scale * options['relief']
+    def surface_height(u,v):
+        relief = (sample(u,v)-altitude)*vertical
+        return BASE_MM + np.clip(relief,0,options['relief_cap'] or math.inf)
+
     def real_height(points):
-        return BASE_MM + (bilinear(source,(x+points[:,0]/ratio)/step,(y+points[:,1]/ratio)/step)-altitude)*vertical
+        return surface_height(x+points[:,0]/ratio,y+points[:,1]/ratio)
 
     if config.get('shape')=='hex':
         corners = hex_corners(width, depth)
@@ -84,7 +88,7 @@ def build_tile(source, quads, index, config, zone, altitude, options, streets, t
         outer = mf.CrossSection([corners],mf.FillRule.Positive).extrude(20000)
     else:
         u,v = np.meshgrid(np.linspace(x,end_x,nx+1),np.linspace(y,end_y,ny+1))
-        z = BASE_MM + (bilinear(source,u/step,v/step)-altitude)*vertical
+        z = surface_height(u,v)
         terrain = terrain_arrays(z,width,depth)
         bounds = box(x,y,end_x,end_y)
         get_height = lambda points: terrain_height(points,z,width,depth)
@@ -94,25 +98,25 @@ def build_tile(source, quads, index, config, zone, altitude, options, streets, t
         if not footprint.intersects(bounds):
             continue
         full_sample = np.asarray(sh.segmentize(footprint, 6).exterior.coords)
-        high_ground = BASE_MM + (bilinear(source, full_sample[:, 0] / step, full_sample[:, 1] / step).max() - altitude) * vertical
+        high_ground = BASE_MM + (sample(*full_sample.T).max() - altitude) * vertical
         center = footprint.representative_point()
-        reference = bilinear(source, center.x/step, center.y/step)
-        common_top = BASE_MM + (reference-altitude)*vertical + (peak-reference)*ratio
+        reference = sample(center.x,center.y)
+        common_top = BASE_MM + (reference-altitude)*vertical + (peak-reference)*feature_scale
         for piece in polygons(footprint.intersection(bounds)):
             if piece.area * ratio ** 2 < 1e-6:
                 continue
             local = affinity.scale(affinity.translate(piece, -x, -y), ratio, ratio, origin=(0, 0))
             local = sh.simplify(local, 0, preserve_topology=True)
             sampling = np.asarray(sh.segmentize(piece, 6).exterior.coords)
-            z_ground = BASE_MM + (bilinear(source, sampling[:, 0] / step, sampling[:, 1] / step) - altitude) * vertical
+            z_ground = surface_height(*sampling.T)
             floor = max(.2, float(z_ground.min()) - .8)
             top = max(high_ground + .10, common_top)
             full_top = top
             roof_body = None
-            if shape in ('hipped', 'gabled', 'pyramidal') and roof * ratio > 0.07:
+            if shape in ('hipped', 'gabled', 'pyramidal') and roof * feature_scale > 0.07:
                 whole = affinity.scale(affinity.translate(footprint, -x, -y), ratio, ratio, origin=(0, 0))
                 # Use a shared elevation datum where a roof crosses a tile boundary.
-                eave = common_top - roof * ratio
+                eave = common_top - roof * feature_scale
                 if eave > high_ground + .12:
                     roof_body = hipped_roof(orient(whole), eave, common_top, shape)
                     if roof_body is not None:
@@ -130,7 +134,7 @@ def build_tile(source, quads, index, config, zone, altitude, options, streets, t
                     structure = cross.extrude(full_top-floor).translate((0,0,floor))
             if structure.status() == mf.Error.NoError and structure.volume() > 1e-8:
                 bodies.append(structure)
-    layers = tile_layers(bounds,width,depth,ratio,get_height,streets,trees,options)
+    layers = tile_layers(bounds,width,depth,ratio,get_height,streets,trees,options,feature_scale)
     return terrain, bodies, layers
 
 
@@ -225,6 +229,12 @@ def encode_stl(components):
     return stream.getvalue()
 
 
+def area_polygon(zone):
+    x,y,w,h = (zone[key] for key in ('x','y','w','h'))
+    rectangle = box(x,y,x+w,y+h)
+    return affinity.rotate(rectangle,-zone['angle'],origin='center') if zone['angle'] else rectangle
+
+
 def validated_request(request, span=2250):
     config, zone, format, target = (request[key] for key in ('config', 'zone', 'format', 'target'))
     if format not in ('stl','3mf','obj'):
@@ -235,10 +245,12 @@ def validated_request(request, span=2250):
             raise ValueError('Некорректные параметры плиток.')
     if config.get('shape','square') not in ('square','hex'):
         raise ValueError('Неизвестная форма плитки.')
-    x, y, w, h = (float(zone[k]) for k in ('x','y','w','h'))
-    width,depth = layout_size(config)
-    if not (0 <= x <= x+w <= span+.0001 and 0 <= y <= y+h <= span+.0001 and min(w,h) > 1 and abs(w/h-width/depth) < 1e-6):
-        raise ValueError('Участок выходит за границы карты или имеет другие пропорции.')
+    zone = {key: float(zone[key]) for key in ('x','y','w','h')} | {'angle':float(zone.get('angle',0))}
+    if not all(map(math.isfinite,zone.values())) or min(zone['w'],zone['h']) <= 1 or abs(zone['angle']) > 180:
+        raise ValueError('Некорректные размеры или угол поворота участка.')
+    west,south,east,north = area_polygon(zone).bounds
+    if not (-.0001 <= west <= east <= span+.0001 and -.0001 <= south <= north <= span+.0001):
+        raise ValueError('Поворот или положение участка выходит за границы загруженной карты.')
     total = config['rows'] * config['cols']
     assembly = format == 'obj' and target == 'assembly'
     indexes = range(total) if target == 'all' or assembly else [int(target)]
@@ -265,29 +277,61 @@ def model_options(request):
 def tile_inputs(path, zone, config, options, step):
     x, y, w, h = (zone[key] for key in ('x','y','w','h'))
     source, volumes = load_surface(path), read_volumes(path)
-    rect = box(x,y,x+w,y+h)
-    volumes = [v for v in volumes if v[0].intersects(rect)] if options['buildings'] else []
-    i, j = math.floor(x / step), math.floor(y / step)
-    a, b = math.ceil((x+w) / step), math.ceil((y+h) / step)
-    samples = source[j:b+1,i:a+1]
-    altitude = samples.min()
-    depth = (samples.max()-altitude)*layout_size(config)[0]/zone['w']
+    region = area_polygon(zone)
+    volumes = [v for v in volumes if v[0].intersects(region)] if options['buildings'] else []
+    width, depth = layout_size(config)
+    rx, ry = width/w, depth/h
+    streets, trees = street_and_tree_sources(path,region,min(rx,ry),options,[v[0] for v in volumes])
+
+    def ground(u,v):
+        return bilinear(source,u/step,v/step)
+
+    if zone['angle'] == 0 and math.isclose(rx,ry,rel_tol=1e-12):
+        i, j = max(0,math.floor(x/step)), max(0,math.floor(y/step))
+        a, b = math.ceil((x+w)/step), math.ceil((y+h)/step)
+        samples = source[j:b+1,i:a+1]
+        altitude, top = samples.min(), samples.max()
+        sample = ground
+    else:
+        # Work in tile-aligned coordinates with one XY scale after transforming the atlas.
+        c,s = math.cos(math.radians(zone['angle'])), math.sin(math.radians(zone['angle']))
+        cx,cy = x+w/2,y+h/2
+        stretch = ry/rx
+        aligned_depth = h*stretch
+        matrix = [c,-s,s*stretch,c*stretch,w/2-c*cx+s*cy,aligned_depth/2-(s*cx+c*cy)*stretch]
+        volumes = [(affinity.affine_transform(poly,matrix),*details) for poly,*details in volumes]
+        streets = {key:affinity.affine_transform(poly,matrix) for key,poly in streets.items()}
+        a,b,d,e,tx,ty = matrix
+        trees = [[a*u+b*v+tx,d*u+e*v+ty,*details] for u,v,*details in trees]
+
+        def sample(u,v):
+            east,north = u-w/2,(v-aligned_depth/2)/stretch
+            return ground(cx+c*east+s*north,cy-s*east+c*north)
+
+        # Use the selected rotated footprint for the relief range.
+        u = np.linspace(0,w,math.ceil(w/step)+1)
+        v = np.linspace(0,aligned_depth,math.ceil(h/step)+1)
+        altitude, top = math.inf, -math.inf
+        for start in range(0,len(v),64):
+            chunk = sample(u,v[start:start+64,None])
+            altitude, top = min(altitude,chunk.min()), max(top,chunk.max())
+        zone = {'x':0,'y':0,'w':w,'h':aligned_depth}
+    depth = (top-altitude)*math.sqrt(rx*ry)
     if options['relief_cap'] and depth > 0:
         options['relief'] = min(options['relief'],options['relief_cap']/depth)
-    streets, trees = street_and_tree_sources(path,zone,layout_size(config)[0]/zone['w'],options,[v[0] for v in volumes])
-    return source, volumes, altitude, streets, trees
+    return sample, volumes, altitude, streets, trees, zone, (rx,ry)
 
 
 def run_preview(path, request):
     meta = json.loads((path/'atlas.json').read_text('utf-8'))
     config, zone, _, _, indexes = validated_request({**request,'format':'obj','target':'all'},meta['span'])
     options = model_options(request)
-    source, volumes, altitude, streets, trees = tile_inputs(path, zone, config, options,meta['step'])
+    sample, volumes, altitude, streets, trees, zone, scale = tile_inputs(path, zone, config, options,meta['step'])
     xyz, colors, tile_ids, indices = [], [], [], []
     vertex_offset = 0
     for index in indexes:
         lx,ly = tile_offset(index,config)
-        terrain, shapes, layers = build_tile(source,volumes,index,config,zone,altitude,options,streets,trees,meta['step'],preview=True)
+        terrain, shapes, layers = build_tile(sample,volumes,index,config,zone,altitude,options,streets,trees,scale,preview=True)
         for layer, vertices, faces in [('terrain',*terrain), *(('buildings',*arrays(shape)) for shape in shapes), *layers]:
             xyz.append((vertices + [lx,ly,0]).astype('<f4'))
             colors.append(np.full(len(vertices), MATERIALS[layer][2], dtype='<f4'))
@@ -303,12 +347,12 @@ def run_export(path, request):
     meta = json.loads((path/'atlas.json').read_text('utf-8'))
     config, zone, format, assembly, indexes = validated_request(request,meta['span'])
     options = model_options(request)
-    source, volumes, altitude, streets, trees = tile_inputs(path, zone, config, options,meta['step'])
+    sample, volumes, altitude, streets, trees, zone, scale = tile_inputs(path, zone, config, options,meta['step'])
     files, items, multi = [], [], False
     for index in indexes:
         row, c = divmod(index, config['cols'])
         name = f'city-r{row+1}-c{c+1}'
-        terrain, buildings, layers = build_tile(source,volumes,index,config,zone,altitude,options,streets,trees,meta['step'])
+        terrain, buildings, layers = build_tile(sample,volumes,index,config,zone,altitude,options,streets,trees,scale)
         components = [('terrain',*terrain), *(('buildings',*arrays(body)) for body in buildings), *layers]
         if format == 'stl':
             solids = [mesh(v,f) for _,v,f in layers]
@@ -326,5 +370,5 @@ def run_export(path, request):
     if len(files) == 1:
         return *files[0], multi
     note = 'В отдельных STL слои представлены замкнутыми объёмами с пересечениями. Для раздельного управления слоями используйте 3MF.\n' if multi else ''
-    files.append(('README.txt', f'Ряд r считается с севера, столбец c — с запада. Размеры в миллиметрах.\n{note}\n{ATTRIBUTION}'))
+    files.append(('README.txt', f'Ряды r идут сверху вниз, столбцы c слева направо в выбранной ориентации. Размеры в миллиметрах.\n{note}\n{ATTRIBUTION}'))
     return f'city-{config["cols"]}x{config["rows"]}-{format}.zip', pack_zip(files), multi

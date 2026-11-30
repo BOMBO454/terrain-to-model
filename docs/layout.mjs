@@ -15,3 +15,19 @@ export function tileVertices(index,config) {
   const vertices=config.shape==='hex'?[[w/4,0],[3*w/4,0],[w,h/2],[3*w/4,h],[w/4,h],[0,h/2]]:[[0,0],[w,0],[w,h],[0,h]];
   return vertices.map(([u,v])=>[x+u,y+v]);
 }
+
+export function rotateOffset(x, y, degrees = 0) {
+  const angle = degrees * Math.PI / 180;
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return [c*x + s*y, -s*x + c*y];
+}
+
+export function areaCorners({ w, h, angle }) {
+  return [[-w/2,-h/2],[w/2,-h/2],[w/2,h/2],[-w/2,h/2]]
+    .map(([x,y]) => rotateOffset(x,y,angle));
+}
+
+export function areaExtent(area) {
+  const corners = areaCorners(area);
+  return [0,1].map(axis => 2*Math.max(...corners.map(point => Math.abs(point[axis]))));
+}

@@ -133,7 +133,7 @@ async def prepare_area(params, progress):
     lat, lon = float(params['lat']), float(params['lon'])
     span = float(params.get('span', 2250))
     validate_center(lat, lon)
-    if not 2250 <= span <= 3000:
+    if not 2250 <= span <= 3500:
         raise ValueError('Выбранный участок слишком велик для загрузки с запасом.')
     refresh = params.get('refresh') is True
     name = str(params['name'])[:250]
