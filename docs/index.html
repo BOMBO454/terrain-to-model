@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Выберите участок города и подготовьте плитки для 3D-печати.">
+  <meta name="theme-color" content="#f4f4ef">
+  <title>Город по плиткам</title>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./vendor/leaflet.css">
+  <link rel="icon" href="data:,">
+  <script defer src="./vendor/leaflet.js"></script>
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-content">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Конструктор 3D-макетов</span></div>
+      <a class="top-link" href="#sources">Об источниках</a>
+    </div>
+  </header>
+  <main class="shell" id="editor" data-stage="area">
+    <div class="intro">
+      <h1>Город по плиткам</h1>
+      <p>Выберите участок города и соберите макет для 3D-печати.</p>
+    </div>
+    <nav class="editor-steps" aria-label="Этапы работы">
+      <button id="stage-area" type="button" aria-current="step">1. Участок и плитки</button>
+      <button id="stage-model" type="button" disabled>2. Модель и экспорт</button>
+    </nav>
+    <section class="city-search" id="city-panel" aria-label="Выбор города" hidden>
+      <form id="city-search">
+        <label for="city-query">Город или координаты</label>
+        <div class="city-inputs"><input id="city-query" type="search" placeholder="Димитровград или 54.218, 49.625" required maxlength="120"><button id="find-city" type="submit" class="solid-button">Найти</button></div>
+      </form>
+      <div class="city-choice" id="city-choice" hidden>
+        <label for="city-results">Найденные места</label>
+        <div class="city-inputs"><select id="city-results"></select><button id="load-city" class="solid-button" type="button">Загрузить</button></div>
+      </div>
+      <div class="city-current"><span id="city-name">Ульяновск</span><small id="draft-coordinates"></small><button id="builtin-city" class="text-button" type="button" hidden>Вернуться в Ульяновск</button></div>
+      <p id="city-status" class="city-status" role="status" aria-live="polite" hidden></p>
+    </section>
+    <div class="workspace">
+      <aside class="settings" aria-labelledby="settings-title">
+        <section class="settings-body area-settings">
+          <h2 id="settings-title">Параметры макета</h2>
+          <label class="tile-picker relief-setting">Форма плитки
+            <select id="tile-shape"><option value="square">Прямоугольник</option><option value="hex">Шестиугольник</option></select>
+          </label>
+          <fieldset>
+            <legend>Сетка плиток</legend>
+            <div class="input-pair">
+              <label>По ширине<input id="cols" type="number" min="1" max="6" step="1" value="2" inputmode="numeric"></label>
+              <span class="times" aria-hidden="true">×</span>
+              <label>По высоте<input id="rows" type="number" min="1" max="6" step="1" value="2" inputmode="numeric"></label>
+            </div>
+          </fieldset>
+          <fieldset class="real-dimensions" id="real-dimensions" hidden>
+            <legend>Местность и масштаб</legend>
+            <div class="input-pair">
+              <label>Ширина, км<input id="area-width" type="number" min="0.01" max="2.2" step="0.001" inputmode="decimal"></label>
+              <span class="times" aria-hidden="true">×</span>
+              <label>Глубина, км<input id="area-depth" type="number" min="0.01" max="2.2" step="0.001" inputmode="decimal"></label>
+            </div>
+            <label class="tile-picker relief-setting">Масштаб 1:N<input id="area-scale" type="number" min="1" step="1" inputmode="numeric"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Размер плитки, мм</legend>
+            <div class="input-pair">
+              <label>Ширина<input id="width" type="number" min="40" max="400" step="1" value="250" inputmode="numeric"></label>
+              <span class="times" aria-hidden="true">×</span>
+              <label>Глубина<input id="height" type="number" min="40" max="400" step="1" value="250" inputmode="numeric"></label>
+            </div>
+          </fieldset>
+          <details class="bed" id="bed-settings">
+            <summary>Рабочая зона принтера</summary>
+            <div class="input-pair">
+              <label>Ширина, мм<input id="bed-width" type="number" min="40" max="1200" step="1" value="250" inputmode="numeric"></label>
+              <span class="times" aria-hidden="true">×</span>
+              <label>Глубина, мм<input id="bed-height" type="number" min="40" max="1200" step="1" value="250" inputmode="numeric"></label>
+            </div>
+          </details>
+          <p class="bed-warning" id="bed-warning" hidden></p>
+          <button class="download" id="open-model" type="button" disabled>Настроить 3D-модель</button>
+          <progress class="build-progress" id="area-progress" max="100" hidden></progress>
+          <p class="status" id="load-model-status" role="status" aria-live="polite"></p>
+        </section>
+        <section class="settings-body layer-settings" aria-labelledby="layers-title" hidden>
+          <h2 id="layers-title">Слои модели</h2>
+          <div class="layer-list">
+            <label><span class="material-swatch buildings"></span>Здания<input id="layer-buildings" type="checkbox" checked></label>
+            <label><span class="material-swatch roads"></span>Дороги<input id="layer-roads" type="checkbox" checked></label>
+            <label><span class="material-swatch paths"></span>Дорожки<input id="layer-paths" type="checkbox" checked></label>
+            <label><span class="material-swatch trees"></span>Деревья<input id="layer-trees" type="checkbox" checked></label>
+            <label><span class="material-swatch water"></span>Вода<input id="layer-water" type="checkbox" checked></label>
+          </div>
+          <label class="tile-picker relief-setting">Высота рельефа
+            <select id="terrain-relief"><option value="0">Плоское основание</option><option value="0.4">0,4×</option><option value="0.75" selected>0,75×</option><option value="1">1× · истинный масштаб</option><option value="1.5">1,5×</option></select>
+          </label>
+          <label class="tile-picker relief-setting">Предел перепада рельефа, мм
+            <input id="relief-cap" type="number" min="1" max="250" step="1" inputmode="numeric" placeholder="Без предела" aria-describedby="relief-cap-note">
+          </label>
+          <p class="layer-note" id="relief-cap-note">Предел действует на перепад между низом и верхом рельефа. Основание и здания добавляют высоту.</p>
+          <label class="tile-picker relief-setting">Высота дорог, мм
+            <select id="road-height"><option value="0.28">0,28</option><option value="0.42" selected>0,42</option><option value="0.65">0,65</option><option value="0.9">0,90</option></select>
+          </label>
+          <p class="layer-note">Деревья берутся из OSM. В отмеченных парках и лесу часть позиций оценивается по площади.</p>
+          <button class="text-button" id="refresh-osm" type="button">Обновить OSM</button>
+          <progress class="build-progress" id="refresh-progress" max="100" hidden></progress>
+          <p class="status" id="model-source-status" role="status" aria-live="polite" hidden></p>
+        </section>
+        <details class="settings-body layout-settings" id="layout-settings" hidden>
+          <summary>Сдвиг раскладки</summary>
+          <canvas id="layout-map" aria-label="Рамка плиток на загруженной территории" width="280" height="280" tabindex="0"></canvas>
+          <div class="nudge-controls" aria-label="Сдвиг рамки на 15 метров">
+            <button type="button" data-shift="-15,0" aria-label="Сдвинуть на запад">←</button>
+            <button type="button" data-shift="0,15" aria-label="Сдвинуть на север">↑</button>
+            <button type="button" data-shift="0,-15" aria-label="Сдвинуть на юг">↓</button>
+            <button type="button" data-shift="15,0" aria-label="Сдвинуть на восток">→</button>
+            <button type="button" id="layout-reset">Сбросить</button>
+          </div>
+          <p class="layer-note" id="layout-offset">Перетащите рамку или сдвиньте её кнопками.</p>
+        </details>
+        <section class="export-body" aria-labelledby="export-title">
+          <h2 id="export-title">Экспорт</h2>
+          <fieldset>
+            <legend class="visually-hidden">Формат модели</legend>
+            <div class="formats">
+              <label><input type="radio" name="format" value="stl" checked><span>STL</span></label>
+              <label><input type="radio" name="format" value="3mf"><span>3MF</span></label>
+              <label><input type="radio" name="format" value="obj"><span>OBJ</span></label>
+            </div>
+          </fieldset>
+          <p class="format-description" id="format-description">Для большинства слайсеров. Размеры в миллиметрах.</p>
+          <label class="tile-picker">Плитки для выгрузки
+            <select id="export-target"><option value="all">Все плитки</option></select>
+          </label>
+          <button class="download" id="download" type="button" disabled>Скачать плитки · ZIP</button>
+          <p class="status" id="status" role="status" aria-live="polite">Загружаем данные карты…</p>
+        </section>
+      </aside>
+      <div class="workbench">
+        <div class="views">
+          <section class="view map-view" aria-labelledby="map-title">
+            <div class="view-header"><h2 id="map-title">Участок на карте</h2><button class="text-button" id="reset-zone" type="button" title="Сбросить выбранный участок">Сбросить участок</button></div>
+            <div class="canvas-wrap map-wrap" id="map-wrap">
+              <canvas id="map" width="600" height="600" tabindex="0" data-mode="pan" aria-label="Карта города и рамка участка" aria-describedby="map-help"></canvas>
+              <div id="world-map" aria-label="Онлайн-карта OpenStreetMap" hidden></div>
+              <div id="tile-progress" class="map-loading" role="status" hidden></div>
+              <div class="map-modes" role="group" aria-label="Режим карты">
+                <button id="map-pan" type="button" aria-pressed="true">Карта</button>
+                <button id="map-select" type="button" aria-pressed="false">Участок</button>
+              </div>
+              <div class="north" aria-hidden="true"><span>С</span><i></i></div>
+              <div class="map-actions">
+                <button id="map-roads" type="button" aria-pressed="true" disabled>Дороги</button>
+                <button id="select-map-center" type="button" hidden>Выбрать здесь</button>
+                <button id="map-fit" type="button" disabled>Вся карта</button>
+              </div>
+              <div class="viewer-controls map-zoom" role="group" aria-label="Масштаб карты">
+                <button id="map-zoom-in" type="button" aria-label="Приблизить карту" disabled>+</button>
+                <button id="map-zoom-out" type="button" aria-label="Отдалить карту" disabled>−</button>
+              </div>
+            </div>
+            <p class="view-caption" id="map-help">Перетаскивайте карту. Приближайте колёсиком, кнопками или жестом двумя пальцами.</p>
+          </section>
+          <section class="view model-view" aria-labelledby="model-title">
+            <div class="view-header"><h2 id="model-title">Предпросмотр 3D</h2><button class="text-button" id="reset-view" type="button">Сбросить вид</button></div>
+            <div class="preview-toolbar">
+              <label>Цвет <select id="preview-color"><option value="color">По слоям</option><option value="mono">Монохромный</option></select></label>
+              <label class="preview-toggle"><input id="preview-shadows" type="checkbox" checked> Тени</label>
+              <label class="preview-gap">Зазор <input id="preview-gap" type="range" min="0" max="18" step="0.5" value="2" aria-label="Зазор между плитками в предпросмотре"><output id="gap-display">2 мм</output></label>
+            </div>
+            <div class="canvas-wrap model-wrap">
+              <canvas id="model" width="600" height="600" tabindex="0" aria-label="Трёхмерный макет выбранного участка" aria-describedby="model-help"></canvas>
+              <div class="viewer-message" id="viewer-message">Загрузка макета…</div>
+              <div class="viewer-controls" aria-label="Масштаб предпросмотра"><button id="zoom-in" type="button" aria-label="Приблизить">+</button><button id="zoom-out" type="button" aria-label="Отдалить">−</button></div>
+            </div>
+            <p class="view-caption" id="model-help">Потяните, чтобы повернуть макет. Колесо меняет приближение.</p>
+          </section>
+        </div>
+        <dl class="measurements">
+          <div><dt>Участок на местности</dt><dd id="area-measure">1,25 × 1,25 км</dd></div>
+          <div><dt>Размер в сборе</dt><dd id="model-measure">500 × 500 мм</dd></div>
+          <div><dt>Масштаб</dt><dd id="scale-measure">1:2 500</dd></div>
+        </dl>
+      </div>
+    </div>
+  </main>
+  <footer class="shell sources" id="sources">
+    <p>Контуры зданий и улиц <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>. Часть высот зданий оценена по этажности и типу.</p>
+    <p>Рельеф за пределами встроенного участка <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Mapzen Terrain Tiles</a>.</p>
+    <p>Векторный слой крупных водоёмов <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> и <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>.</p>
+    <p>Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. <a href="./sources.txt">Подробнее о данных</a>.</p>
+  </footer>
+  <noscript>Для построения и экспорта плиток включите JavaScript.</noscript>
+</body>
+</html>
