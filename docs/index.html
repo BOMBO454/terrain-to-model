@@ -167,6 +167,7 @@
           <section class="view model-view" aria-labelledby="model-title">
             <div class="view-header"><h2 id="model-title">Предпросмотр 3D</h2><button class="text-button" id="reset-view" type="button">Сбросить вид</button></div>
             <div class="preview-toolbar">
+              <button class="preview-pan" id="pan-view" type="button" aria-pressed="false" aria-controls="model">Перемещать</button>
               <label>Цвет <select id="preview-color"><option value="color">По слоям</option><option value="mono">Монохромный</option></select></label>
               <label class="preview-toggle"><input id="preview-shadows" type="checkbox" checked> Тени</label>
               <label class="preview-gap">Зазор <input id="preview-gap" type="range" min="0" max="18" step="0.5" value="2" aria-label="Зазор между плитками в предпросмотре"><output id="gap-display">2 мм</output></label>
@@ -176,7 +177,7 @@
               <div class="viewer-message" id="viewer-message">Загрузка макета…</div>
               <div class="viewer-controls" aria-label="Масштаб предпросмотра"><button id="zoom-in" type="button" aria-label="Приблизить">+</button><button id="zoom-out" type="button" aria-label="Отдалить">−</button></div>
             </div>
-            <p class="view-caption" id="model-help">Потяните, чтобы повернуть макет. Колесо меняет приближение.</p>
+            <p class="view-caption" id="model-help">Перетаскивание вращает макет. Правая кнопка мыши или режим «Перемещать» сдвигают его. Колесо меняет масштаб.</p>
           </section>
         </div>
         <dl class="measurements">

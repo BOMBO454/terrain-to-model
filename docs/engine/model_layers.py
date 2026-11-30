@@ -201,14 +201,19 @@ def draped_street(piece, get_height, rise):
     return np.vstack((top,bottom)), faces
 
 
-def tree_volume(x, y, ground, height, radius):
-    sides = 9
+def tree_volume(x, y, height, radius, get_height):
+    sides = 8
     angles = np.arange(sides) * 2*np.pi/sides
-    trunk = min(radius*.51, max(.27,radius*.25))
-    rings = [(-.55,trunk),(.24*height,trunk),(.43*height,radius*.72),(.58*height,radius),(.79*height,radius*.80),(.94*height,radius*.40)]
-    vertices = [[x+r*math.cos(angle),y+r*math.sin(angle),ground+z] for z,r in rings for angle in angles]
+    outline = np.column_stack((np.cos(angles), np.sin(angles)))
+    center = np.array([x, y])
+    terrain = get_height(np.vstack((center, center + radius*outline)))
+    base = max(.05, terrain.min() - .55)
+    ground = terrain.max()
+    # Each higher ring is inset, and the broad base sits inside the terrain.
+    rings = [(base, radius), (ground + .5*height, .8*radius), (ground + height, .45*radius)]
+    vertices = np.vstack([np.column_stack((center + r*outline, np.full(sides, z))) for z,r in rings])
     bottom, top = len(vertices), len(vertices)+1
-    vertices.extend(([x,y,ground-.55],[x,y,ground+height]))
+    vertices = np.vstack((vertices, [x,y,base], [x,y,ground+height]))
     faces = []
     last = (len(rings)-1)*sides
     for i in range(sides):
@@ -218,7 +223,7 @@ def tree_volume(x, y, ground, height, radius):
             row = layer*sides
             a,b = row+i,row+j
             faces.extend(((a,b,b+sides),(a,b+sides,a+sides)))
-    return np.asarray(vertices),np.asarray(faces)
+    return vertices,np.asarray(faces)
 
 
 def tile_layers(bounds, width, depth, ratio, get_height, streets, trees, options):
@@ -238,13 +243,13 @@ def tile_layers(bounds, width, depth, ratio, get_height, streets, trees, options
                 result.append((kind,*draped))
     for gx, gy, height, diameter, _ in trees:
         u, v = (gx-x)*ratio, (gy-y)*ratio
-        radius = max(.43,diameter*ratio/2)
+        radius = max(.8,diameter*ratio/2)
         if not (radius <= u <= width-radius and radius <= v <= depth-radius):
             continue
         if is_hex:
             point = Point(gx,gy)
             if not bounds.covers(point) or point.distance(bounds.boundary)<radius/ratio:
                 continue
-        level = get_height(np.array([[u,v]]))[0]
-        result.append(('trees',*tree_volume(u,v,level,max(1.27,height*ratio),radius)))
+        rise = min(max(1.2, height*ratio), 2*radius)
+        result.append(('trees',*tree_volume(u,v,rise,radius,get_height)))
     return result

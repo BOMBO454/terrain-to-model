@@ -71,6 +71,9 @@ h1 { font-size: clamp(2.2rem, 4.4vw, 4.15rem); line-height: 1.04; font-weight: 7
 .preview-toolbar label { display:flex; gap:6px; align-items:center; white-space:nowrap; }
 .preview-toolbar select { width:auto; height:33px; margin:0; background-position:calc(100% - 15px) 14px, calc(100% - 10px) 14px; }
 .preview-toolbar input { accent-color:var(--accent); }
+.preview-pan { min-height:33px; padding:3px 8px; border:1px solid var(--rule); border-radius:6px; color:var(--accent); background:var(--card); font-weight:640; }
+.preview-pan:hover:not(:disabled) { background:var(--tint); }
+.preview-pan[aria-pressed="true"], .preview-pan[aria-pressed="true"]:hover { color:#fff; background:var(--accent); }
 .preview-gap input { width:105px; }
 .preview-gap output { min-width:37px; }
 @media(max-width:880px) { #editor[data-stage="model"] .settings { grid-template-columns:1fr; } #editor[data-stage="model"] .export-body { border-left:0; border-top:1px solid var(--rule); } }
@@ -135,6 +138,7 @@ canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 .map-zoom { border-bottom-left-radius: 8px; }
 .model-wrap canvas { cursor: grab; }
 .model-wrap canvas:active { cursor: grabbing; }
+.model-wrap canvas[data-pan], .model-wrap canvas.is-panning { cursor: move; }
 .north { position: absolute; top: 10px; right: 11px; width: 28px; height: 48px; display: grid; justify-items: center; align-content: center; gap: 2px; color: #103e38; background: #fbfcf8e6; border-radius: 7px; font-size: .77rem; font-weight: 750; pointer-events: none; }
 .north i { width: 13px; height: 17px; clip-path: polygon(50% 0, 100% 100%, 50% 75%, 0 100%); background: currentColor; }
 .viewer-controls { display: grid; position: absolute; bottom: 10px; right: 11px; border: 1px solid var(--rule); border-radius: 8px; background: #fbfcf8; }

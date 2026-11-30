@@ -262,7 +262,6 @@ function queuePreview() {
       viewerMessage.hidden = true;
       const [w,h]=layoutSize(current.config);
       $('model-measure').textContent = `${numbers.format(w)} × ${numbers.format(h)} × ${numbers.format(Math.round(height * 10) / 10)} мм`;
-      $('model-help').textContent = 'Потяните, чтобы повернуть макет. Колесо меняет приближение.';
     } catch (error) {
       if (signal.aborted) return;
       viewerMessage.textContent = error.message;
@@ -571,6 +570,12 @@ $('reset-zone').addEventListener('click', () => {
   display();
 });
 $('reset-view').addEventListener('click', () => viewer?.reset());
+$('pan-view').addEventListener('click', event => {
+  const button = event.currentTarget;
+  const enabled = button.getAttribute('aria-pressed') !== 'true';
+  viewer?.setPanMode(enabled);
+  button.setAttribute('aria-pressed', String(enabled));
+});
 $('zoom-in').addEventListener('click', () => viewer?.zoomBy(1.2));
 $('zoom-out').addEventListener('click', () => viewer?.zoomBy(1 / 1.2));
 
@@ -718,7 +723,10 @@ $('builtin-city').addEventListener('click', () => {
 
 async function start() {
   try { viewer = createViewer($('model')); } catch (error) { console.error(error); }
-  if (!viewer) viewerMessage.textContent = 'Для вращения модели нужен WebGL 2. Экспорт доступен.';
+  if (!viewer) {
+    viewerMessage.textContent = 'Для предпросмотра нужен WebGL 2. Экспорт доступен.';
+    $('pan-view').disabled = true;
+  }
   try {
     backend = createBrowserBackend();
     [atlas, roadLayer] = await Promise.all([loadAtlas(), loadRoadLayer('./assets/')]);

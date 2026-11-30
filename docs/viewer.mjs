@@ -11,6 +11,7 @@ uniform vec3 up;
 uniform vec3 outwards;
 uniform vec3 center;
 uniform vec2 scale;
+uniform vec2 pan;
 uniform float depth;
 uniform vec2 spreads[36];
 uniform bool shadowPass;
@@ -31,7 +32,8 @@ void main() {
   vec3 v = point - center;
   vec3 sunView = vec3(dot(v,sunRight),dot(v,sunUp),-dot(v,sunOut)) / sunSpan;
   shadowCoord = sunView*.5+.5;
-  gl_Position = shadowPass ? vec4(sunView,1.0) : vec4(dot(v,right)*scale.x,dot(v,up)*scale.y,-dot(v,outwards)/depth,1.0);
+  vec2 view = vec2(dot(v,right),dot(v,up))*scale + pan;
+  gl_Position = shadowPass ? vec4(sunView,1.0) : vec4(view,-dot(v,outwards)/depth,1.0);
 }`;
 
 const fragmentShader = `#version 300 es
@@ -131,7 +133,7 @@ export function createViewer(canvas) {
   gl.useProgram(program);
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.CULL_FACE);
-  const uniforms = Object.fromEntries(['right','up','outwards','center','scale','depth','layered','spreads[0]','shadowPass','sunRight','sunUp','sunOut','sunSpan','monochrome','showShadows','selectedTile','shadowMap'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const uniforms = Object.fromEntries(['right','up','outwards','center','scale','pan','depth','layered','spreads[0]','shadowPass','sunRight','sunUp','sunOut','sunSpan','monochrome','showShadows','selectedTile','shadowMap'].map(name => [name, gl.getUniformLocation(program, name)]));
   const positions = gl.createBuffer();
   const colors = gl.createBuffer();
   const terrainNormals = gl.createBuffer();
@@ -167,6 +169,8 @@ export function createViewer(canvas) {
   let azimuth = -.84;
   let elevation = .90;
   let zoom = 1;
+  let panX = 0, panY = 0;
+  let panMode = false;
   let scheduled = false;
   let dragging;
   let shadowDirty=true;
@@ -197,8 +201,10 @@ export function createViewer(canvas) {
   function draw() {
     scheduled = false;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    const width = Math.max(1, canvas.clientWidth);
+    const height = Math.max(1, canvas.clientHeight);
+    const w = Math.round(width * dpr);
+    const h = Math.round(height * dpr);
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
     gl.uniform3fv(uniforms.center,center);
@@ -231,6 +237,7 @@ export function createViewer(canvas) {
     gl.uniform3f(uniforms.outwards, a * c, b * c, d);
     const span = Math.min(w, h) * zoom / (radius * 1.11);
     gl.uniform2f(uniforms.scale, span / w, span / h);
+    gl.uniform2f(uniforms.pan, 2 * panX / width, -2 * panY / height);
     gl.uniform1f(uniforms.depth, radius * 1.5);
     gl.drawElements(gl.TRIANGLES, triangleCount, gl.UNSIGNED_INT, 0);
   }
@@ -245,7 +252,14 @@ export function createViewer(canvas) {
     azimuth = -.84;
     elevation = .90;
     zoom = 1;
+    panX = 0;
+    panY = 0;
     queueDraw();
+  }
+
+  function setPanMode(enabled) {
+    panMode = enabled;
+    canvas.toggleAttribute('data-pan', enabled);
   }
 
   function zoomBy(multiplier) {
@@ -340,28 +354,56 @@ export function createViewer(canvas) {
 
   new ResizeObserver(queueDraw).observe(canvas);
   canvas.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0) return;
+    if (!event.isPrimary || dragging || ![0, 1, 2].includes(event.button)) return;
+    const pan = panMode || event.shiftKey || event.button !== 0;
+    event.preventDefault();
+    canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
-    dragging = event;
+    dragging = { id: event.pointerId, x: event.clientX, y: event.clientY, pan };
+    canvas.classList.toggle('is-panning', pan);
   });
   canvas.addEventListener('pointermove', event => {
-    if (!dragging || event.pointerId !== dragging.pointerId) return;
-    azimuth -= (event.clientX - dragging.clientX) * .008;
-    elevation = clamp(elevation + (event.clientY - dragging.clientY) * .007, .16, 1.54);
-    dragging = event;
+    if (!dragging || event.pointerId !== dragging.id) return;
+    const dx = event.clientX - dragging.x, dy = event.clientY - dragging.y;
+    if (dragging.pan) {
+      panX += dx;
+      panY += dy;
+    } else {
+      azimuth -= dx * .008;
+      elevation = clamp(elevation + dy * .007, .16, 1.54);
+    }
+    dragging.x = event.clientX;
+    dragging.y = event.clientY;
     queueDraw();
   });
-  for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(end, () => { dragging = null; });
+  function finishDrag(event) {
+    if (event.pointerId !== dragging?.id) return;
+    dragging = null;
+    canvas.classList.remove('is-panning');
+  }
+  for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(end, finishDrag);
+  canvas.addEventListener('contextmenu', event => { if (event.button === 2) event.preventDefault(); });
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
     zoomBy(Math.exp(-event.deltaY * .0013));
   }, { passive: false });
+  const arrowSteps = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   canvas.addEventListener('keydown', event => {
-    const actions = { ArrowLeft: () => { azimuth -= .12; }, ArrowRight: () => { azimuth += .12; }, ArrowUp: () => { elevation = clamp(elevation + .12, .16, 1.54); }, ArrowDown: () => { elevation = clamp(elevation - .12, .16, 1.54); }, '+': () => zoomBy(1.2), '-': () => zoomBy(1 / 1.2) };
-    if (!actions[event.key]) return;
+    const step = arrowSteps[event.key];
+    if (step) {
+      const [dx, dy] = step;
+      if (panMode || event.shiftKey) {
+        panX += dx * 24;
+        panY += dy * 24;
+      } else {
+        azimuth += dx * .12;
+        elevation = clamp(elevation - dy * .12, .16, 1.54);
+      }
+    } else if (event.key === '+' || event.key === '-') {
+      zoomBy(event.key === '+' ? 1.2 : 1 / 1.2);
+    } else return;
     event.preventDefault();
-    actions[event.key]();
     queueDraw();
   });
-  return { show, showPacket, reset, zoomBy, setDisplay };
+  return { show, showPacket, reset, zoomBy, setDisplay, setPanMode };
 }
